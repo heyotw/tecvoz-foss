@@ -2,7 +2,8 @@
 """Open replacement for the offline P2P / NAT traversal server used by TVT-based viewer apps (see NOTES.md).
 
 Layers, all little-endian:
-  1. HTTP  GET /NatServer/CNatServerList.xml  -> list of NAT servers (Addr/Port/TestPort)
+  1. HTTP  GET /NatServer/CNatServerList.xml (apps) or NatServerList.xml (recorders)
+           -> list of NAT servers (Addr/Port/TestPort)
   2. UDP   TVT reliable-UDP ("CNatUdt"): 24-byte header + payload
   3. Block 8-byte header (u16 version=0x0100, u16 options, i32 len) + XML command
 """
@@ -46,6 +47,8 @@ class Conn:
         self.send_idx = 0
         self.peer_idx = 0
         self.buf = b""                                # reassembled byte stream
+        self.device_no = None                         # set once this session registers a recorder
+        self.info = {}                                # RefuseRelay/NatType/UpnpPort/ExtraInfo/P2PVersion
 
     def raw(self, cmd, seq, ack, payload=b""):
         self.send_idx += 1
@@ -63,10 +66,20 @@ class Conn:
             self.raw(ACK, 0, self.peer_seq)
         elif cmd == RST:
             log("RST from", self.addr)
+            self.unregister()
+
+    def unregister(self):
+        if self.device_no and DEVICES.get(self.device_no) is self:
+            del DEVICES[self.device_no]
+            log("device gone", self.device_no, self.addr)
 
     def drain(self):
         while len(self.buf) >= BLK.size:
             ver, opts, n = BLK.unpack_from(self.buf)
+            if not 1 <= n <= 1023:                     # recorder's parser rejects anything outside 1..1023
+                log("bad block len", n, "from", self.addr)
+                self.buf = b""
+                return
             if len(self.buf) < BLK.size + n:
                 return
             body, self.buf = self.buf[BLK.size:BLK.size + n], self.buf[BLK.size + n:]
@@ -74,6 +87,7 @@ class Conn:
             self.on_xml(body)
 
     def send_xml(self, xml: bytes):
+        assert len(xml) <= 1023, "XML block over the recorder's 1023-byte parse limit"
         self.seq += 1
         self.raw(DATA, self.seq, self.peer_seq, BLK.pack(0x0100, 0, len(xml)) + xml)
         log("XML ->", self.addr, xml.decode())
@@ -87,14 +101,35 @@ class Conn:
             return
         f = {e.tag: (e.text or "") for e in cmd}
         reqseq = f.get("RequestSeq", "0")
-        if cid == FETCH_DEVICE_REQ:
+        if cid == DEVICE_REGISTER_REQ:
+            # recorder announces itself; its public address is the UDP source we see.
+            no = f.get("DeviceNo", "").upper()
+            if not no:
+                return
+            self.device_no = no
+            self.info = {k: f[k] for k in ("RefuseRelay", "NatType", "UpnpPort", "ExtraInfo", "P2PVersion") if f.get(k)}
+            DEVICES[no] = self
+            ip, port = self.addr
+            log("device register", no, self.addr)
+            # PeerIp/PeerPort are the recorder's public addr (Provision-family needs them;
+            # TW-E304 lacks those tags and ignores unknown children). SessionId: opaque, nonzero.
+            self.reply(DEVICE_REGISTER_REQ + 10000, reqseq, STATUS_OK,
+                       PeerIp=ip, PeerPort=port, SessionId=f.get("SessionId") or self.cid)
+        elif cid == DEVICE_MODIFY_REQ:
+            for k in ("RefuseRelay", "NatType", "UpnpPort", "ExtraInfo"):
+                if k in f:
+                    self.info[k] = f[k]
+            self.reply(DEVICE_MODIFY_REQ + 10000, reqseq, STATUS_OK)
+        elif cid == FETCH_DEVICE_REQ:
             dev = DEVICES.get(f.get("DeviceNo", "").upper())
             if dev is None:
                 self.reply(FETCH_DEVICE_REQ + 10000, reqseq, STATUS_DEVICE_OFFLINE)
             else:
                 ip, port = dev.addr
+                extra = {k: dev.info[k] for k in ("NatType", "UpnpPort", "ExtraInfo") if k in dev.info}
                 self.reply(FETCH_DEVICE_REQ + 10000, reqseq, STATUS_OK, DevicePeerIp=ip,
-                           DevicePeerPort=port, CanRelay=1)
+                           DevicePeerPort=port, CanRelay=0 if dev.info.get("RefuseRelay", "0") not in ("", "0") else 1,
+                           **extra)
         elif cid != HEARTBEAT:
             log("unhandled cmd", cid, f)
 
@@ -124,6 +159,8 @@ def udp_server():
             c.on_packet(cmd, send_idx, seq, d[HDR.size:])
 
 
+# Apps ask for CNatServerList.xml; a related TVT recorder's boot log asks for NatServerList.xml (see NOTES.md).
+LIST_PATHS = (b"/NatServer/CNatServerList.xml", b"/NatServer/NatServerList.xml")
 SERVER_LIST = ('<?xml version="1.0" encoding="UTF-8"?>\n<ServerList><Item><Addr>%s</Addr>'
                '<Port>%d</Port><TestPort>%d</TestPort></Item></ServerList>')
 
@@ -147,7 +184,7 @@ def http_server():
             pass
         line = req.split(b"\r\n", 1)[0]
         log("HTTP", a, line.decode("latin-1"))
-        if b"/NatServer/CNatServerList.xml" in line:
+        if any(p in line for p in LIST_PATHS):
             body = (SERVER_LIST % (PUBLIC_IP, NAT_PORT, NAT_PORT + 1)).encode()
             c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
         elif ACME_DIR and ACME_RE.match(line):

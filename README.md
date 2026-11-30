@@ -11,8 +11,9 @@ recorders remotely. This project re-implements that server from a protocol analy
 Python 3.8+, standard library only. No vendor code, binaries or logos are included.
 
 > **Status: work in progress.** The real app connects to `natserver.py`, completes the handshake and
-> looks up a recorder. Recorder registration and the P2P/relay video connection are not implemented yet,
-> so it does not stream video yet.
+> looks up a recorder. Recorder registration and modify are implemented from firmware analysis but are not
+> yet confirmed against a real recorder; the P2P/relay video connection is not implemented, so it does not
+> stream video yet.
 
 ## Quick configuration
 
@@ -103,7 +104,40 @@ needs a hostname with a TLS certificate:
 4. On the phone: Settings, Network & internet, Private DNS, "Private DNS provider hostname":
    `p2p.example.org`.
 
-On iPhone, or without a domain, set the Wi-Fi DNS to `SERVER_IP` instead (that Wi-Fi network only).
+For iPhone, use the profile below. Without a domain, set the Wi-Fi DNS to `SERVER_IP` instead (that Wi-Fi
+network only).
+
+### 5. Phone setup page and iPhone DNS profile (optional)
+
+`web/` has a setup page and `dns.mobileconfig`, an iOS 14+ profile that works on Wi-Fi and mobile data. The
+profile uses your server only for `admtecvozp2p.com.br` and its subdomains. If you change `OVERRIDE_NAMES`,
+update `SupplementalMatchDomains` in the profile too. Android has no equivalent profile, so the page gives
+the Private DNS hostname to copy, and Android sends all its lookups to your server.
+
+Finish step 4 first (the profile needs DNS over TLS), then fill in your hostname and IP:
+```bash
+sudo mkdir -p /var/www/tecvoz-foss && sudo cp web/* /var/www/tecvoz-foss/
+sudo sed -i 's/DOT_HOST/p2p.example.org/g; s/SERVER_IP/203.0.113.7/g' /var/www/tecvoz-foss/*
+```
+Serve it over HTTPS (open TCP 443). Example `/etc/caddy/Caddyfile`, leaving port 80 to `natserver.py`:
+```
+{
+	auto_https disable_redirects
+	http_port 8081
+}
+
+p2p.example.org {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	root * /var/www/tecvoz-foss
+	header /dns.mobileconfig Content-Type application/x-apple-aspen-config
+	file_server
+}
+```
+Then open `https://p2p.example.org` on the phone. The profile is unsigned, so iOS shows "Not Signed".
 
 ## Configuration reference
 

@@ -22,6 +22,11 @@ Reply accepted by the app:
 <ServerList><Item><Addr>IP</Addr><Port>8989</Port><TestPort>8990</TestPort></Item></ServerList>
 ```
 
+Recorders may use `GET /NatServer/NatServerList.xml` (no leading `C`). A public boot log from a related
+recorder (Provision-ISR SA-8200AHD-2L(MM), port 8989) shows this path, but its download failed. The reply format
+recorders expect is unconfirmed; `natserver.py` returns the same list on both paths.
+Source: https://github.com/0xdvir/prov_dvr_hack (`serial_print.txt`, lines 2567 and 3061)
+
 ## 2. Reliable UDP (`CNatUdt`)
 24-byte little-endian header (`_udp_wrapper_head`):
 ```
@@ -55,18 +60,38 @@ connectionID u32 | sendIndex u32 | recvIndex u32 | seqNum u32 | ackNum u32
 `TraversalReplyStatus`: 0 OK, 1 UNKNOWN, 2 DEVICE_OFFLINE, 3 DEVICE_REGISTERED, 4 SERVER_OVERLOAD,
 5 DEVICE_NO_RELAY, 6 PEER_INVALID.
 
+App-side commands (app -> server):
+
 | command | request fields | reply fields |
 |---|---|---|
 | FETCH_DEVICE | RequestSeq, DeviceNo | RequestSeq, Status; if 0: DevicePeerIp (dotted), DevicePeerPort, CanRelay, [NatType], [UpnpPort], [ExtraInfo] |
 | CLIENT_CONNECT_P2P | RequestSeq, DeviceNo, RequestPeerNat, P2PVersion, ConnectionId | RequestSeq, Status, DevicePeerIp, DevicePeerPort, DevicePeerNat, RefuseRelay, UpnpPort |
 | CLIENT_CONNECT_RELAY | RequestSeq, DeviceNo | RequestSeq, Status, RelayServerIp, RelayServerPort, RelayConnectionId |
 
-Recorder-side commands (DEVICE_REGISTER, NOTIFY_CONNECT_*) are not decoded yet; they need a capture from a
-real recorder pointed at `natserver.py`.
+Recorder-side commands (recorder <-> server), from static analysis of the SA-16400SH 3.4.3 and
+SA-8200AHD 3.4.5 firmware and cross-checked against the app library; **not yet confirmed against a real
+TW-E304**, whose binary shares the same tag set but lacks the bare `PeerIp`/`PeerPort` strings:
+
+| command | request (recorder -> server) | reply (server -> recorder) |
+|---|---|---|
+| DEVICE_REGISTER | RequestSeq, DeviceNo (<=63), P2PVersion (`N.N`), [RefuseRelay], [NatType], [UpnpPort], [SessionId], ExtraInfo (CDATA) | RequestSeq, Status; if 0: PeerIp (recorder's public addr), PeerPort, [SessionId] |
+| DEVICE_MODIFY (fw 3.4.5 only) | RequestSeq, DeviceNo, changed subset of RefuseRelay/NatType/UpnpPort/ExtraInfo | RequestSeq, Status |
+| HEARTBEAT | DeviceNo (no RequestSeq) | none (UDT ACK only) |
+| NOTIFY_CONNECT_P2P | (server push) RequestSeq, RequestPeerIp, RequestPeerPort, RequestPeerNat, P2PVersion, ConnectionId | RequestSeq, Status |
+| NOTIFY_CONNECT_RELAY | (server push) RequestSeq, RelayServerIp, RelayServerPort, RelayConnectionId | RequestSeq, Status |
+
+- DEVICE_UNREGISTER (id 2) has no XML form; a UDT `RST` or silence means the recorder is gone.
+- Version attribute: the recorder parser requires only that it exist (SA) or be four numeric parts (fw/app),
+  so a constant `0.4.0.1` in every reply is accepted by all. Server->recorder replies don't use the value.
+- The recorder pushes only when REGISTERED; forward NOTIFY_* only after answering its DEVICE_REGISTER with
+  Status 0. A register with no reply is retried forever (60 s / ~10 s).
 
 ## Status
 - Verified against the real app: server list, UDP handshake, FETCH_DEVICE and an "offline" reply.
-- To do: DEVICE_REGISTER, P2P hole punching (CLIENT/NOTIFY_CONNECT_P2P), relay.
+- Implemented from firmware analysis (not yet seen against a real recorder): DEVICE_REGISTER, DEVICE_MODIFY,
+  storing the device so FETCH_DEVICE returns it.
+- To do: confirm with a real TW-E304 capture; P2P hole punching (CLIENT/NOTIFY_CONNECT_P2P); relay; a public
+  server needs access control before it connects strangers to a recorder.
 
 ## Test setup used
 Android 11 in Docker (redroid) on an x86 cloud VM, with `libndk_translation` for 32-bit ARM

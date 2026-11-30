@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tecvoz-foss phone setup</title>
+<style>
+:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
+* { box-sizing: border-box; }
+body { font: 17px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 .5rem; }
+h2 { font-size: 1.2rem; margin: 0 0 .75rem; }
+section { border-top: 1px solid var(--line); margin-top: 1.75rem; padding-top: 1.5rem; }
+ol { padding-left: 1.4rem; } li { margin: .4rem 0; }
+.btn { display: block; width: 100%; padding: .85rem; border: 0; border-radius: .6rem; background: #1558c0; color: #fff; font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
+.btn:focus-visible { outline: 3px solid #6aa5ff; outline-offset: 2px; }
+code { display: block; padding: .75rem; margin-bottom: .75rem; border: 1px solid var(--line); border-radius: .6rem; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.note { font-size: .9rem; opacity: .8; }
+</style>
+</head>
+<body>
+<h1>Phone setup</h1>
+<p>Lets your camera app find its P2P server, on Wi-Fi and mobile data.</p>
+<p class="note">Work in progress: live video is not available yet.</p>
+
+<section>
+<h2>iPhone and iPad</h2>
+<a class="btn" href="/dns.mobileconfig">Download DNS profile</a>
+<ol>
+<li>Open this page in Safari, tap the button, then tap Allow.</li>
+<li>Open Settings and tap Profile Downloaded. If you don't see it, go to General, then VPN &amp; Device Management.</li>
+<li>Tap Install and enter your passcode. The profile shows as "Not Signed".</li>
+</ol>
+<p class="note">Needs iOS 14 or later. Only the camera P2P hostname is looked up here; everything else keeps using your normal DNS. To undo it, remove the profile in VPN &amp; Device Management.</p>
+</section>
+
+<section>
+<h2>Android</h2>
+<code id="host">DOT_HOST</code>
+<button class="btn" id="copy" type="button" aria-live="polite">Copy hostname</button>
+<ol>
+<li>Open Settings and search for Private DNS.</li>
+<li>Choose "Private DNS provider hostname".</li>
+<li>Paste the hostname and tap Save.</li>
+</ol>
+<p class="note">Needs Android 9 or later. Android can't limit this to one hostname, so all of the phone's DNS lookups go through this server. If the server is down, websites and apps may stop loading. To undo it, set Private DNS to Automatic.</p>
+</section>
+
+<section>
+<p class="note">A VPN or another DNS app can override these settings. Your recorder needs its own DNS set separately. Independent project, not affiliated with Tecvoz or TVT.</p>
+</section>
+<script>
+const b = document.getElementById("copy"), h = document.getElementById("host");
+b.onclick = async () => {
+  try { await navigator.clipboard.writeText(h.textContent); b.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren(h); b.textContent = "Selected: copy it manually"; }
+};
+</script>
+</body>
+</html>

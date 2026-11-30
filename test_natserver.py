@@ -4,39 +4,84 @@ import os, socket, struct, threading, time
 os.environ.update(NAT_PORT="18989", NAT_HTTP_PORT="18080")
 import natserver as n
 
+SRV = ("127.0.0.1", 18989)
+_started = False
 
-def test_fetch_unregistered_device_is_offline():
-    threading.Thread(target=n.udp_server, daemon=True).start()
-    time.sleep(0.2)
+
+def _server():
+    global _started
+    if not _started:
+        threading.Thread(target=n.udp_server, daemon=True).start()
+        time.sleep(0.2)
+        _started = True
+
+
+def _session(cid):
+    """Open one reliable-UDP session (SYN handshake); return (socket, server seq)."""
     c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     c.settimeout(2)
-    srv = ("127.0.0.1", 18989)
-    cid = 0x0EF6C10A
+    c.sendto(n.HDR.pack(2, n.SYN, 1, 0, cid, 0, 0, cid, 0) + n.SYN_TAG, SRV)
+    cat, cmd, _, _, rcid, _, _, sseq, ack = n.HDR.unpack_from(c.recv(2048))
+    assert (cat, cmd, rcid, ack) == (2, n.SYN, cid, cid)
+    return c, sseq
 
-    # SYN exactly as the app sends it
-    c.sendto(n.HDR.pack(2, n.SYN, 1, 0, cid, 0, 0, cid, 0) + n.SYN_TAG, srv)
-    d = c.recv(2048)
-    cat, cmd, _, _, rcid, _, _, sseq, ack = n.HDR.unpack_from(d)
-    assert (cat, cmd, rcid, ack, d[n.HDR.size:]) == (2, n.SYN, cid, cid, n.SYN_TAG)
 
-    xml = b'<Nat version="0.4.0.1"><Cmd id="10006"><RequestSeq>1</RequestSeq><DeviceNo>N00000000TST</DeviceNo></Cmd></Nat>\0'
-    c.sendto(n.HDR.pack(2, n.DATA, 1, 0, cid, 1, 1, cid + 1, sseq) + n.BLK.pack(0x100, 0, len(xml)) + xml, srv)
-
+def _cmd(c, cid, sseq, xml, idx=1):
+    """Send one XML block on the session and return the server's reply block body."""
+    pkt = xml.encode() + b"\0"
+    c.sendto(n.HDR.pack(2, n.DATA, 1, 0, cid, idx, idx, cid + idx, sseq)
+             + n.BLK.pack(0x100, 0, len(pkt)) + pkt, SRV)
     got = {}
     while not (n.DATA in got and n.ACK in got):
         d = c.recv(2048)
         h = n.HDR.unpack_from(d)
         got[h[1]] = (h, d[n.HDR.size:])
-    assert got[n.ACK][0][8] == cid + 1                       # server acked our data
-    (h, p) = got[n.DATA]
-    assert h[4] == cid and h[7] == sseq + 1                  # client's id, next server seq
-    ver, _, ln = n.BLK.unpack_from(p)
-    body = p[n.BLK.size:n.BLK.size + ln]
-    assert ver == 0x100
+    assert got[n.ACK][0][8] == cid + idx                     # server acked our data
+    p = got[n.DATA][1]
+    _ver, _, ln = n.BLK.unpack_from(p)
+    return p[n.BLK.size:n.BLK.size + ln]
+
+
+def test_fetch_unregistered_device_is_offline():
+    _server()
+    c, sseq = _session(0x0EF6C10A)
+    body = _cmd(c, 0x0EF6C10A, sseq,
+                '<Nat version="0.4.0.1"><Cmd id="10006"><RequestSeq>1</RequestSeq><DeviceNo>N00000000TST</DeviceNo></Cmd></Nat>')
     assert b'<Cmd id="20006"><RequestSeq>1</RequestSeq><Status>2</Status>' in body, body
 
 
-def test_acme_challenge():
+def test_register_then_fetch_and_modify():
+    _server()
+    sn = "N05A40000DEV"
+    # 1. a recorder registers; its public address is this socket's UDP source
+    rec, rseq = _session(0x11110001)
+    reg = _cmd(rec, 0x11110001, rseq,
+               '<Nat version="0.4.0.1"><Cmd id="10001"><RequestSeq>7</RequestSeq><DeviceNo>%s</DeviceNo>'
+               '<P2PVersion>0.1</P2PVersion><ExtraInfo><![CDATA[hello]]></ExtraInfo></Cmd></Nat>' % sn)
+    assert b'<Cmd id="20001"><RequestSeq>7</RequestSeq><Status>0</Status>' in reg, reg
+    assert b"<PeerIp>127.0.0.1</PeerIp>" in reg and b"<PeerPort>" in reg and b"<SessionId>" in reg, reg
+    assert sn in n.DEVICES
+
+    # 2. an app fetches it: now OK, with the recorder's address echoed back
+    app, aseq = _session(0x22220002)
+    f = _cmd(app, 0x22220002, aseq,
+             '<Nat version="0.4.0.1"><Cmd id="10006"><RequestSeq>2</RequestSeq><DeviceNo>%s</DeviceNo></Cmd></Nat>' % sn)
+    assert b'<Cmd id="20006"><RequestSeq>2</RequestSeq><Status>0</Status>' in f, f
+    assert b"<DevicePeerIp>127.0.0.1</DevicePeerIp>" in f and b"<CanRelay>1</CanRelay>" in f, f
+    assert b"<ExtraInfo>hello</ExtraInfo>" in f, f
+
+    # 3. the recorder changes its extra info (fw 3.4.5 DEVICE_MODIFY); server acks 20007
+    m = _cmd(rec, 0x11110001, rseq,
+             '<Nat version="0.4.0.1"><Cmd id="10007"><RequestSeq>8</RequestSeq><DeviceNo>%s</DeviceNo>'
+             '<RefuseRelay>1</RefuseRelay></Cmd></Nat>' % sn, idx=2)
+    assert b'<Cmd id="20007"><RequestSeq>8</RequestSeq><Status>0</Status>' in m, m
+    # relay now refused, so a later fetch reports CanRelay 0
+    f2 = _cmd(app, 0x22220002, aseq,
+              '<Nat version="0.4.0.1"><Cmd id="10006"><RequestSeq>3</RequestSeq><DeviceNo>%s</DeviceNo></Cmd></Nat>' % sn, idx=2)
+    assert b"<CanRelay>0</CanRelay>" in f2, f2
+
+
+def test_http():
     import tempfile, urllib.request, urllib.error
     d = tempfile.mkdtemp()
     os.makedirs(os.path.join(d, ".well-known/acme-challenge"))
@@ -53,8 +98,14 @@ def test_acme_challenge():
     except urllib.error.HTTPError as e:
         assert e.code == 404
 
+    # same server: app and recorder server-list paths return the same list
+    root = "http://127.0.0.1:18080/NatServer/"
+    app, rec = (urllib.request.urlopen(root + p).read() for p in ("CNatServerList.xml?SN=X", "NatServerList.xml"))
+    assert app == rec and b"<Port>18989</Port>" in rec
+
 
 if __name__ == "__main__":
     test_fetch_unregistered_device_is_offline()
-    test_acme_challenge()
+    test_register_then_fetch_and_modify()
+    test_http()
     print("ok")

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key><string>Configuration</string>
+	<key>PayloadVersion</key><integer>1</integer>
+	<key>PayloadIdentifier</key><string>tecvoz-foss.dns</string>
+	<key>PayloadUUID</key><string>4E8E69FF-5A61-4730-AEA4-89EA6F5F6E41</string>
+	<key>PayloadDisplayName</key><string>tecvoz-foss DNS</string>
+	<key>PayloadDescription</key><string>Looks up the camera P2P hostname through DOT_HOST, on Wi-Fi and mobile data. All other lookups keep using your normal DNS.</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key><string>com.apple.dnsSettings.managed</string>
+			<key>PayloadVersion</key><integer>1</integer>
+			<key>PayloadIdentifier</key><string>tecvoz-foss.dns.settings</string>
+			<key>PayloadUUID</key><string>74D16FE5-2688-4860-80B4-27CBE418C155</string>
+			<key>PayloadDisplayName</key><string>tecvoz-foss DNS</string>
+			<key>DNSSettings</key>
+			<dict>
+				<key>DNSProtocol</key><string>TLS</string>
+				<key>ServerName</key><string>DOT_HOST</string>
+				<key>ServerAddresses</key>
+				<array><string>SERVER_IP</string></array>
+				<!-- Only these domains (and subdomains) use this server. Keep in sync with OVERRIDE_NAMES. -->
+				<key>SupplementalMatchDomains</key>
+				<array><string>admtecvozp2p.com.br</string></array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
