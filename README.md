@@ -10,6 +10,18 @@ recorders remotely. This project re-implements that server from a protocol analy
 
 Python 3.8+, standard library only. No vendor code, binaries or logos are included.
 
+## Public instance
+
+You can skip self-hosting and point at the instance I run. It is a best-effort public
+resolver with no uptime guarantee; run your own (below) if you need reliability.
+
+- **Recorder:** set both Preferred and Alternate DNS to `35.209.174.223`.
+- **iPhone:** open `https://tecvoz-foss.hny.scopesafety.org` and install the DNS profile.
+- **Android:** Settings, Network & internet, Private DNS, hostname `tecvoz-foss.hny.scopesafety.org`.
+
+It only redirects `admtecvozp2p.com.br` (and its subdomains) to the replacement server and
+forwards every other lookup to `8.8.8.8` unchanged.
+
 > **Status: work in progress.** The real app connects to `natserver.py`, completes the handshake and
 > looks up a recorder. Recorder registration and modify are implemented from firmware analysis but are not
 > yet confirmed against a real recorder; the P2P/relay video connection is not implemented, so it does not
