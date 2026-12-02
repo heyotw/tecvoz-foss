@@ -22,10 +22,16 @@ resolver with no uptime guarantee; run your own (below) if you need reliability.
 It only redirects `admtecvozp2p.com.br` (and its subdomains) to the replacement server and
 forwards every other lookup to `8.8.8.8` unchanged.
 
+A public `natserver.py` will broker a connection to any recorder that is registered with it and whose serial
+someone knows (the recorder's own login still guards the video, same as the vendor server did). If you run
+your own instance for a fixed set of recorders, set `NAT_ALLOW_SNS` to their serials so it ignores lookups
+for anything else.
+
 > **Status: work in progress.** The real app connects to `natserver.py`, completes the handshake and
-> looks up a recorder. Recorder registration and modify are implemented from firmware analysis but are not
-> yet confirmed against a real recorder; the P2P/relay video connection is not implemented, so it does not
-> stream video yet.
+> looks up a recorder. Recorder registration/modify and the full connection broker — P2P hole-punch
+> rendezvous and the TCP relay datapath — are implemented from firmware analysis and covered by tests.
+> Not yet confirmed end to end against a real recorder carrying live video; some reply tag spellings are
+> taken from a naming convention rather than a packet capture (see [NOTES.md](NOTES.md)).
 
 ## Quick configuration
 
@@ -36,13 +42,14 @@ You need a Linux server with a public IP address (any small VM works) and the re
 | Port | Protocol | Used by |
 |---|---|---|
 | 80 | TCP | server list (`natserver.py`) |
-| 8989 | UDP | P2P traffic (`natserver.py`) |
+| 8989 | UDP | signalling / P2P rendezvous (`natserver.py`) |
+| 8988 | TCP | relay datapath, when P2P can't punch through (`natserver.py`) |
 | 53 | UDP + TCP | DNS (`dnsserver.py`) |
 | 853 | TCP | DNS over TLS for phones (`dnsserver.py`, optional) |
 
 Google Cloud example:
 ```bash
-gcloud compute firewall-rules create p2p-server --allow tcp:80,udp:8989,udp:53,tcp:53,tcp:853 --target-tags p2p-server
+gcloud compute firewall-rules create p2p-server --allow tcp:80,udp:8989,tcp:8988,udp:53,tcp:53,tcp:853 --target-tags p2p-server
 ```
 Then add the `p2p-server` network tag to the VM, and reserve a static external IP for it so the address
 you configure on the recorder never changes.
@@ -156,8 +163,10 @@ Then open `https://p2p.example.org` on the phone. The profile is unsigned, so iO
 | Variable | Default | Meaning |
 |---|---|---|
 | `NAT_PUBLIC_IP` | `127.0.0.1` | IP `natserver.py` hands to apps and recorders |
-| `NAT_PORT` | `8989` | UDP port for P2P traffic |
+| `NAT_PORT` | `8989` | UDP port for signalling / P2P rendezvous |
 | `NAT_HTTP_PORT` | `80` | TCP port for the server list |
+| `NAT_RELAY_PORT` | `8988` | TCP port for the relay datapath |
+| `NAT_ALLOW_SNS` | empty | comma-separated serials allowed to be brokered; empty = any registered recorder |
 | `OVERRIDE_IP` | `127.0.0.1` | IP returned for the vendor hostname |
 | `OVERRIDE_NAMES` | `admtecvozp2p.com.br,www.admtecvozp2p.com.br` | hostnames to redirect |
 | `UPSTREAM`, `UPSTREAM_PORT` | `8.8.8.8`, `53` | DNS server for forwarded lookups |
