@@ -10,9 +10,28 @@ recorders remotely. This project re-implements that server from a protocol analy
 
 Python 3.8+, standard library only. No vendor code, binaries or logos are included.
 
+## Public instance
+
+You can skip self-hosting and point at the instance I run. It is a best-effort public
+resolver with no uptime guarantee; run your own (below) if you need reliability.
+
+- **Recorder:** set both Preferred and Alternate DNS to `35.209.174.223`.
+- **iPhone:** open `https://tecvoz-foss.hny.scopesafety.org` and install the DNS profile.
+- **Android:** Settings, Network & internet, Private DNS, hostname `tecvoz-foss.hny.scopesafety.org`.
+
+It only redirects `admtecvozp2p.com.br` (and its subdomains) to the replacement server and
+forwards every other lookup to `8.8.8.8` unchanged.
+
+A public `natserver.py` will broker a connection to any recorder that is registered with it and whose serial
+someone knows (the recorder's own login still guards the video, same as the vendor server did). If you run
+your own instance for a fixed set of recorders, set `NAT_ALLOW_SNS` to their serials so it ignores lookups
+for anything else.
+
 > **Status: work in progress.** The real app connects to `natserver.py`, completes the handshake and
-> looks up a recorder. Recorder registration and the P2P/relay video connection are not implemented yet,
-> so it does not stream video yet.
+> looks up a recorder. Recorder registration/modify and the full connection broker — P2P hole-punch
+> rendezvous and the TCP relay datapath — are implemented from firmware analysis and covered by tests.
+> Not yet confirmed end to end against a real recorder carrying live video; some reply tag spellings are
+> taken from a naming convention rather than a packet capture (see [NOTES.md](NOTES.md)).
 
 ## Quick configuration
 
@@ -23,13 +42,14 @@ You need a Linux server with a public IP address (any small VM works) and the re
 | Port | Protocol | Used by |
 |---|---|---|
 | 80 | TCP | server list (`natserver.py`) |
-| 8989 | UDP | P2P traffic (`natserver.py`) |
+| 8989 | UDP | signalling / P2P rendezvous (`natserver.py`) |
+| 8988 | TCP | relay datapath, when P2P can't punch through (`natserver.py`) |
 | 53 | UDP + TCP | DNS (`dnsserver.py`) |
 | 853 | TCP | DNS over TLS for phones (`dnsserver.py`, optional) |
 
 Google Cloud example:
 ```bash
-gcloud compute firewall-rules create p2p-server --allow tcp:80,udp:8989,udp:53,tcp:53,tcp:853 --target-tags p2p-server
+gcloud compute firewall-rules create p2p-server --allow tcp:80,udp:8989,tcp:8988,udp:53,tcp:53,tcp:853 --target-tags p2p-server
 ```
 Then add the `p2p-server` network tag to the VM, and reserve a static external IP for it so the address
 you configure on the recorder never changes.
@@ -103,15 +123,50 @@ needs a hostname with a TLS certificate:
 4. On the phone: Settings, Network & internet, Private DNS, "Private DNS provider hostname":
    `p2p.example.org`.
 
-On iPhone, or without a domain, set the Wi-Fi DNS to `SERVER_IP` instead (that Wi-Fi network only).
+For iPhone, use the profile below. Without a domain, set the Wi-Fi DNS to `SERVER_IP` instead (that Wi-Fi
+network only).
+
+### 5. Phone setup page and iPhone DNS profile (optional)
+
+`web/` has a setup page and `dns.mobileconfig`, an iOS 14+ profile that works on Wi-Fi and mobile data. The
+profile uses your server only for `admtecvozp2p.com.br` and its subdomains. If you change `OVERRIDE_NAMES`,
+update `SupplementalMatchDomains` in the profile too. Android has no equivalent profile, so the page gives
+the Private DNS hostname to copy, and Android sends all its lookups to your server.
+
+Finish step 4 first (the profile needs DNS over TLS), then fill in your hostname and IP:
+```bash
+sudo mkdir -p /var/www/tecvoz-foss && sudo cp web/* /var/www/tecvoz-foss/
+sudo sed -i 's/DOT_HOST/p2p.example.org/g; s/SERVER_IP/203.0.113.7/g' /var/www/tecvoz-foss/*
+```
+Serve it over HTTPS (open TCP 443). Example `/etc/caddy/Caddyfile`, leaving port 80 to `natserver.py`:
+```
+{
+	auto_https disable_redirects
+	http_port 8081
+}
+
+p2p.example.org {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	root * /var/www/tecvoz-foss
+	header /dns.mobileconfig Content-Type application/x-apple-aspen-config
+	file_server
+}
+```
+Then open `https://p2p.example.org` on the phone. The profile is unsigned, so iOS shows "Not Signed".
 
 ## Configuration reference
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `NAT_PUBLIC_IP` | `127.0.0.1` | IP `natserver.py` hands to apps and recorders |
-| `NAT_PORT` | `8989` | UDP port for P2P traffic |
+| `NAT_PORT` | `8989` | UDP port for signalling / P2P rendezvous |
 | `NAT_HTTP_PORT` | `80` | TCP port for the server list |
+| `NAT_RELAY_PORT` | `8988` | TCP port for the relay datapath |
+| `NAT_ALLOW_SNS` | empty | comma-separated serials allowed to be brokered; empty = any registered recorder |
 | `OVERRIDE_IP` | `127.0.0.1` | IP returned for the vendor hostname |
 | `OVERRIDE_NAMES` | `admtecvozp2p.com.br,www.admtecvozp2p.com.br` | hostnames to redirect |
 | `UPSTREAM`, `UPSTREAM_PORT` | `8.8.8.8`, `53` | DNS server for forwarded lookups |
